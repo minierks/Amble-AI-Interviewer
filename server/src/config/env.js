@@ -52,6 +52,10 @@ const corsOrigins = [...new Set([
     .filter(Boolean)
     .map((origin) => normalizeOrigin(origin, "CORS_ORIGINS")),
 ])];
+const cloudinaryFolder = process.env.CLOUDINARY_FOLDER || "amble";
+if (!/^[A-Za-z0-9/_-]+$/.test(cloudinaryFolder) || cloudinaryFolder.startsWith("/") || cloudinaryFolder.endsWith("/")) {
+  throw new Error("CLOUDINARY_FOLDER must contain only letters, numbers, slashes, underscores, and hyphens.");
+}
 
 const trustProxyValue = process.env.TRUST_PROXY;
 const trustProxy = trustProxyValue === undefined
@@ -97,6 +101,12 @@ const env = {
   GROQ_API_KEY: process.env.GROQ_API_KEY || "",
   GROQ_MODEL: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
 
+  CLOUDINARY_URL: process.env.CLOUDINARY_URL || "",
+  CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME || "",
+  CLOUDINARY_API_KEY: process.env.CLOUDINARY_API_KEY || "",
+  CLOUDINARY_API_SECRET: process.env.CLOUDINARY_API_SECRET || "",
+  CLOUDINARY_FOLDER: cloudinaryFolder,
+
   SMTP_HOST: process.env.SMTP_HOST || "smtp.gmail.com",
   SMTP_PORT: parseInteger("SMTP_PORT", process.env.SMTP_PORT, 465, 1, 65535),
   SMTP_SECURE: parseBoolean("SMTP_SECURE", process.env.SMTP_SECURE, true),
@@ -134,8 +144,38 @@ const env = {
     if (config.NODE_ENV !== "production") return;
 
     const errors = [];
-    for (const key of ["DATABASE_URL", "DEEPGRAM_API_KEY", "GROQ_API_KEY", "SMTP_USER", "SMTP_PASS"]) {
+    for (const key of [
+      "DATABASE_URL",
+      "DEEPGRAM_API_KEY",
+      "GROQ_API_KEY",
+      "SMTP_USER",
+      "SMTP_PASS",
+    ]) {
       if (!config[key]) errors.push(`${key} is required`);
+    }
+    const hasCloudinaryUrl = Boolean(config.CLOUDINARY_URL);
+    const cloudinaryFields = [
+      config.CLOUDINARY_CLOUD_NAME,
+      config.CLOUDINARY_API_KEY,
+      config.CLOUDINARY_API_SECRET,
+    ];
+    if (!hasCloudinaryUrl && !cloudinaryFields.every(Boolean)) {
+      errors.push("CLOUDINARY_URL or all of CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET are required");
+    }
+    if (hasCloudinaryUrl) {
+      try {
+        const cloudinaryUrl = new URL(config.CLOUDINARY_URL);
+        if (
+          cloudinaryUrl.protocol !== "cloudinary:" ||
+          !cloudinaryUrl.hostname ||
+          !cloudinaryUrl.username ||
+          !cloudinaryUrl.password
+        ) {
+          throw new Error();
+        }
+      } catch {
+        errors.push("CLOUDINARY_URL must be a valid cloudinary:// API URL");
+      }
     }
     if (config.JWT_SECRET.length < 32 || /your_|replace_|placeholder/i.test(config.JWT_SECRET)) {
       errors.push("JWT_SECRET must be a non-placeholder secret of at least 32 characters");

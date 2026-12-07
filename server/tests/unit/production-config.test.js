@@ -18,6 +18,10 @@ const validProductionConfig = {
   GROQ_API_KEY: "configured",
   SMTP_USER: "mail@example.com",
   SMTP_PASS: "configured",
+  CLOUDINARY_URL: "cloudinary://123456:secret@cloud-name",
+  CLOUDINARY_CLOUD_NAME: "",
+  CLOUDINARY_API_KEY: "",
+  CLOUDINARY_API_SECRET: "",
 };
 
 test("production configuration rejects missing secrets and insecure database/client settings", () => {

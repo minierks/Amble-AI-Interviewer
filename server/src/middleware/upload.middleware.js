@@ -1,22 +1,5 @@
-const path = require("path");
-const fs = require("fs");
 const multer = require("multer");
-const { v4: uuidv4 } = require("uuid");
 const env = require("../config/env");
-
-const UPLOAD_DIR = path.join(env.UPLOAD_DIR, "resumes");
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, UPLOAD_DIR);
-  },
-  filename: (req, file, cb) => {
-    // Unique filename: uuid + original extension
-    const ext = path.extname(file.originalname);
-    cb(null, `${uuidv4()}${ext}`);
-  },
-});
 
 // Only accept PDF files
 const fileFilter = (req, file, cb) => {
@@ -28,9 +11,9 @@ const fileFilter = (req, file, cb) => {
 };
 
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   fileFilter,
-  limits: { fileSize: env.RESUME_UPLOAD_MAX_BYTES },
+  limits: { fileSize: env.RESUME_UPLOAD_MAX_BYTES, files: 1 },
 });
 
 module.exports = upload;

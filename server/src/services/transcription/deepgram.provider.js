@@ -1,6 +1,7 @@
 const fs = require("fs");
 const { DeepgramClient } = require("@deepgram/sdk");
 const env = require("../../config/env");
+const storage = require("../storage/cloudinary.storage");
 
 /**
  * Deepgram Provider — wraps the Deepgram SDK.
@@ -30,9 +31,12 @@ const transcribeAudioFile = async (filePath, mimeType = "audio/webm") => {
 
   const deepgram = new DeepgramClient({ apiKey: env.DEEPGRAM_API_KEY });
 
-  // Stream local file to Deepgram
+  const source = storage.decodeLocator(filePath)
+    ? (await storage.openPrivateDownload(filePath)).stream
+    : fs.createReadStream(filePath);
+
   const response = await deepgram.listen.v1.media.transcribeFile(
-    fs.createReadStream(filePath),
+    source,
     {
       model: "nova-3",
       language: env.DEEPGRAM_LANGUAGE,

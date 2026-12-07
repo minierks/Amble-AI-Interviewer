@@ -1,4 +1,6 @@
 const interviewService = require("../services/interview/interview.service");
+const storage = require("../services/storage/cloudinary.storage");
+const { pipeline } = require("node:stream/promises");
 
 /**
  * POST /api/interviews
@@ -226,10 +228,15 @@ const getResume = async (req, res, next) => {
  */
 const downloadResumeFile = async (req, res, next) => {
   try {
-    const filePath = await interviewService.getResumeFilePath(req.params.id, req.user);
+    const file = await interviewService.getResumeFile(req.params.id, req.user);
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", 'inline; filename="resume.pdf"');
-    res.sendFile(filePath);
+    if (file.type === "local") {
+      return res.sendFile(file.filePath);
+    }
+    const download = await storage.openPrivateDownload(file.locator);
+    if (download.contentLength) res.setHeader("Content-Length", download.contentLength);
+    await pipeline(download.stream, res);
   } catch (error) {
     next(error);
   }

@@ -3,6 +3,16 @@ const audioModel = require("../models/audio.model");
 const transcriptModel = require("../models/transcript.model");
 const interviewModel = require("../models/interview.model");
 const transcriptionService = require("../services/transcription/transcription.service");
+const storage = require("../services/storage/cloudinary.storage");
+
+const cleanupUnpersistedCloudinaryAsset = async (file) => {
+  if (!storage.decodeLocator(file?.path)) return;
+  try {
+    await storage.deleteAsset(file.path);
+  } catch (error) {
+    console.error(`[Audio] Could not remove unreferenced Cloudinary asset: ${error.message}`);
+  }
+};
 
 /**
  * POST /api/interviews/:id/audio
@@ -10,6 +20,7 @@ const transcriptionService = require("../services/transcription/transcription.se
  * Triggers background transcription immediately after storing metadata.
  */
 const uploadAudio = async (req, res, next) => {
+  let audioPersisted = false;
   try {
     const interviewId = req.params.id;
     const interviewerId = req.user.id;
@@ -21,12 +32,15 @@ const uploadAudio = async (req, res, next) => {
     // Verify interview exists and belongs to interviewer
     const interview = await interviewModel.getInterviewById(interviewId);
     if (!interview) {
+      await cleanupUnpersistedCloudinaryAsset(req.file);
       return res.status(404).json({ success: false, message: "Interview not found." });
     }
     if (interview.interviewer_id !== interviewerId) {
+      await cleanupUnpersistedCloudinaryAsset(req.file);
       return res.status(403).json({ success: false, message: "Access denied." });
     }
     if (interview.status !== "completed" && interview.status !== "live") {
+      await cleanupUnpersistedCloudinaryAsset(req.file);
       return res.status(409).json({
         success: false,
         message: "Audio can only be uploaded for completed or live interviews.",
@@ -37,12 +51,14 @@ const uploadAudio = async (req, res, next) => {
     const existing = await audioModel.getAudioByInterviewId(interviewId);
     const isLiveTranscriptPlaceholder = existing?.file_path === "live_stream_chunks";
     if (existing && existing.status === "completed" && !isLiveTranscriptPlaceholder) {
+      await cleanupUnpersistedCloudinaryAsset(req.file);
       return res.status(409).json({
         success: false,
         message: "Transcription already completed for this interview.",
       });
     }
     if (existing && existing.status === "processing") {
+      await cleanupUnpersistedCloudinaryAsset(req.file);
       return res.status(409).json({
         success: false,
         message: "Transcription is already in progress.",
@@ -68,6 +84,7 @@ const uploadAudio = async (req, res, next) => {
     if (!audioRecord) {
       throw new Error("Could not store the uploaded interview audio.");
     }
+    audioPersisted = true;
 
     // Let active participant streams finish first; stopSession starts fallback
     // transcription if role-attributed live segments are not available.
@@ -89,6 +106,7 @@ const uploadAudio = async (req, res, next) => {
       message,
     });
   } catch (error) {
+    if (!audioPersisted) await cleanupUnpersistedCloudinaryAsset(req.file);
     next(error);
   }
 };

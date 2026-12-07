@@ -5,6 +5,7 @@ const { PDFParse } = require("pdf-parse"); // pdf-parse v2 API
 
 const interviewModel = require("../../models/interview.model");
 const resumeModel = require("../../models/resume.model");
+const audioModel = require("../../models/audio.model");
 const roomService = require("../socket/room.service");
 const { getIO } = require("../../sockets/socket");
 const ApiError = require("../../utils/ApiError");
@@ -12,6 +13,7 @@ const professions = require("../../config/professions");
 const userModel = require("../../models/user.model");
 const mailer = require("../email/mailer");
 const env = require("../../config/env");
+const storage = require("../storage/cloudinary.storage");
 
 /** Validate optional profession / level input; returns snake_case DB fields. */
 const readTrack = ({ profession, experienceLevel }, { required = false } = {}) => {
@@ -228,7 +230,19 @@ const deleteInterview = async (interviewId, interviewerId) => {
     throw ApiError.forbidden("Access denied");
   }
 
+  const [resume, audio] = await Promise.all([
+    resumeModel.getResumeByInterviewId(interviewId),
+    audioModel.getAudioByInterviewId(interviewId),
+  ]);
   await interviewModel.deleteInterview(interviewId);
+
+  const assetLocators = [resume?.resume_file_url, audio?.file_path].filter((locator) => storage.decodeLocator(locator));
+  const cleanupResults = await Promise.allSettled(assetLocators.map((locator) => storage.deleteAsset(locator)));
+  cleanupResults.forEach((result, index) => {
+    if (result.status === "rejected") {
+      console.error(`[Storage] Could not delete Cloudinary asset for interview ${interviewId}: ${result.reason.message}`);
+    }
+  });
 };
 
 /**
@@ -337,8 +351,8 @@ const uploadResume = async (interviewId, interviewerId, file) => {
     throw ApiError.badRequest("No file uploaded");
   }
 
-  // Parse PDF text
-  const fileBuffer = fs.readFileSync(file.path);
+  // Parse PDF text before storing it so invalid PDFs don't leave orphaned assets.
+  const fileBuffer = file.buffer;
   const parser = new PDFParse({ data: fileBuffer });
   let resume_text;
   try {
@@ -354,14 +368,51 @@ const uploadResume = async (interviewId, interviewerId, file) => {
     await Promise.resolve(parser.destroy?.()).catch(() => {});
   }
 
-  // Save to DB — relative path stored
-  const resume_file_url = `uploads/resumes/${file.filename}`;
+  let resume_file_url;
+  let storedCloudinaryAsset = false;
+  let localFilePath;
+  try {
+    if (storage.cloudinaryConfigured) {
+      const uploaded = await storage.uploadBuffer(fileBuffer, {
+        resourceType: "raw",
+        subfolder: "resumes",
+        extension: ".pdf",
+      });
+      resume_file_url = uploaded.locator;
+      storedCloudinaryAsset = true;
+    } else {
+      const resumesDir = path.resolve(env.UPLOAD_DIR, "resumes");
+      fs.mkdirSync(resumesDir, { recursive: true });
+      const filename = `${uuidv4()}.pdf`;
+      localFilePath = path.join(resumesDir, filename);
+      fs.writeFileSync(localFilePath, fileBuffer, { flag: "wx" });
+      resume_file_url = `uploads/resumes/${filename}`;
+    }
 
-  const resume = await resumeModel.createResume({
-    interview_id: interviewId,
-    resume_file_url,
-    resume_text,
-  });
+    await resumeModel.createResume({
+      interview_id: interviewId,
+      resume_file_url,
+      resume_text,
+    });
+  } catch (error) {
+    if (storedCloudinaryAsset) {
+      try {
+        await storage.deleteAsset(resume_file_url);
+      } catch (cleanupError) {
+        console.error(`[Resume] Could not remove unreferenced Cloudinary asset: ${cleanupError.message}`);
+      }
+    }
+    if (localFilePath) {
+      try {
+        fs.unlinkSync(localFilePath);
+      } catch (cleanupError) {
+        if (cleanupError.code !== "ENOENT") {
+          console.error(`[Resume] Could not remove unreferenced local file: ${cleanupError.message}`);
+        }
+      }
+    }
+    throw error;
+  }
 
   // Reports already written without this resume: redo them so they use it.
   if (interview.status === "completed") {
@@ -390,17 +441,20 @@ const getResume = async (interviewId, user) => {
 /**
  * Absolute path of the stored resume PDF, confined to the uploads/resumes folder.
  */
-const getResumeFilePath = async (interviewId, user) => {
+const getResumeFile = async (interviewId, user) => {
   const interview = await getInterviewById(interviewId, user);
   if (interview.interviewer_id !== user.id) throw ApiError.forbidden("Access denied");
   const resume = await resumeModel.getResumeByInterviewId(interviewId);
   if (!resume) throw ApiError.notFound("No resume uploaded for this interview");
+  if (storage.decodeLocator(resume.resume_file_url)) {
+    return { type: "cloudinary", locator: resume.resume_file_url };
+  }
   const resumesDir = path.resolve(env.UPLOAD_DIR, "resumes");
   const filePath = path.resolve(resumesDir, path.basename(resume.resume_file_url));
   if (!filePath.startsWith(resumesDir + path.sep) || !fs.existsSync(filePath)) {
     throw ApiError.notFound("The resume file is no longer available");
   }
-  return filePath;
+  return { type: "local", filePath };
 };
 
 /**
@@ -589,7 +643,7 @@ module.exports = {
   regenerateJoinLink,
   uploadResume,
   getResume,
-  getResumeFilePath,
+  getResumeFile,
   getDashboard,
   startInterview,
   endInterview,
